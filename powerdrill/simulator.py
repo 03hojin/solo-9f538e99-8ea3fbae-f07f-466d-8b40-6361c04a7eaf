@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import os
 import threading
+import uuid
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
@@ -31,6 +32,11 @@ from flask import Flask, jsonify, request
 
 app = Flask(__name__)
 LOCK = threading.RLock()
+
+
+def _new_round_id() -> str:
+    """A fresh id for every simulator boot / reset (a PDU memory wipe)."""
+    return uuid.uuid4().hex[:12]
 
 
 @dataclass
@@ -82,6 +88,10 @@ class State:
     samples: List[dict] = field(default_factory=list)
     log: List[dict] = field(default_factory=list)
     refused: int = 0
+    # Changes on every boot and every /api/reset: when this no longer matches
+    # the controller's remembered id, the PDU side was wiped and the old drill
+    # round can only be viewed, not advanced.
+    round_id: str = field(default_factory=_new_round_id)
 
     def log_event(self, kind: str, text: str) -> None:
         self.log.append({"t": self.now, "kind": kind, "text": text})
@@ -195,7 +205,10 @@ def reset():
         STATE.samples = [{"t": 0, "w": 0.0}]
         STATE.log = []
         STATE.refused = 0
-        STATE.log_event("复位", f"上限 {STATE.cap_w}，主机 {len(STATE.hosts)} 台")
+        # A reset is a memory wipe: a new round begins.  A controller that
+        # remembers the old id must refuse to keep driving this round.
+        STATE.round_id = _new_round_id()
+        STATE.log_event("复位", f"上限 {STATE.cap_w}，主机 {len(STATE.hosts)} 台，轮次 {STATE.round_id}")
         return jsonify({"ok": True, "state": _state()})
 
 
@@ -373,6 +386,7 @@ def _state() -> dict:
     st = STATE
     peak, at = _peak(st, st.now)
     return {
+        "round_id": st.round_id,
         "cap_w": st.cap_w,
         "now": st.now,
         "load_w": round(_load_at(st, st.now), 1),

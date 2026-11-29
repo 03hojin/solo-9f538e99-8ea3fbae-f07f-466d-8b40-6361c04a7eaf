@@ -76,6 +76,17 @@ class Placed:
             "reason": self.reason,
         }
 
+    @classmethod
+    def from_dict(cls, d: dict) -> "Placed":
+        return cls(
+            name=d["name"],
+            on_at=int(d["on_at"]),
+            duration=int(d["duration"]),
+            start_w=float(d["start_w"]),
+            steady_w=float(d["steady_w"]),
+            reason=d.get("reason", ""),
+        )
+
 
 @dataclass
 class PlanResult:
@@ -95,6 +106,17 @@ class PlanResult:
             "reason": self.reason,
             "offending": list(self.offending),
         }
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "PlanResult":
+        return cls(
+            ok=bool(d["ok"]),
+            placements=[Placed.from_dict(p) for p in d.get("placements", [])],
+            peak_w=float(d.get("peak_w", 0.0)),
+            peak_at=d.get("peak_at"),
+            reason=d.get("reason", ""),
+            offending=list(d.get("offending", [])),
+        )
 
 
 # ---------------------------------------------------------------------------

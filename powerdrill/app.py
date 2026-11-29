@@ -27,13 +27,17 @@ if __package__ in (None, ""):  # allows `python powerdrill/app.py`
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     from powerdrill.drill import Drill, SimulatorClient
     from powerdrill.engine import HostSpec
+    from powerdrill.persistence import default_state_path, StateStore
 else:
     from .drill import Drill, SimulatorClient
     from .engine import HostSpec
+    from .persistence import default_state_path, StateStore
 
 SIM_URL = os.environ.get("PDU_SIM_URL", "http://127.0.0.1:8001").rstrip("/")
 app = Flask(__name__)
-DRILL = Drill(SimulatorClient(SIM_URL))
+# The controller mirrors its round onto disk so a web-process restart resumes
+# the same drill while the separate PDU simulator keeps running.
+DRILL = Drill(SimulatorClient(SIM_URL), StateStore(default_state_path()))
 
 
 class BadInput(ValueError):
@@ -123,12 +127,22 @@ def api_preview():
 @app.post("/api/tick")
 def api_tick():
     body = request.get_json(silent=True) or {}
-    seconds = body.get("seconds", 1)
     try:
-        seconds = int(seconds)
+        seconds = int(body.get("seconds", 1))
     except (TypeError, ValueError) as exc:
         raise BadInput("seconds 必须是整数") from exc
-    return jsonify({"ok": True, **DRILL.tick(seconds)})
+    # Interruption demo for "前进 5 秒":
+    #   none         normal advance
+    #   before_close kill the web process before the next breaker request
+    #   after_close  kill it after the PDU accepted the breaker, pre-booking
+    interrupt = str(body.get("interrupt", "none"))
+    return jsonify({"ok": True, **DRILL.tick(seconds, interrupt=interrupt)})
+
+
+@app.post("/api/tick/resume")
+def api_tick_resume():
+    """Continue an interrupted tick up to its original target second."""
+    return jsonify({"ok": True, **DRILL.resume_tick()})
 
 
 @app.post("/api/delay")

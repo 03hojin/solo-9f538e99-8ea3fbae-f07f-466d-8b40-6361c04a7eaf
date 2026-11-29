@@ -24,7 +24,12 @@ services:
     environment:
       PORT: "8000"
       PDU_SIM_URL: "http://pdu-sim:8001"
+      # Duty-desk round state is mirrored here so a web restart resumes the
+      # same round while the (separate) pdu-sim container keeps its memory.
+      POWERDRILL_STATE_FILE: "/data/drill-state.json"
       PYTHONUNBUFFERED: "1"
+    volumes:
+      - drill-state:/data
     ports:
       - "8000:8000"
     depends_on:
@@ -37,4 +42,10 @@ services:
       timeout: 3s
       retries: 10
       start_period: 5s
+    # The interruption demo hard-exits the gunicorn worker on purpose; the
+    # master process respawns it (and it reloads its state from /data).
     restart: unless-stopped
+
+volumes:
+  drill-state:
+

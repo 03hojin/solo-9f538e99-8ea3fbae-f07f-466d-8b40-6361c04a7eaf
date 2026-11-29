@@ -13,7 +13,7 @@ COPY powerdrill ./powerdrill
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh && \
     useradd --create-home --uid 10001 drill && \
-    chown -R drill:drill /srv
+    mkdir -p /data && chown -R drill:drill /srv /data
 USER drill
 
 EXPOSE 8000 8001

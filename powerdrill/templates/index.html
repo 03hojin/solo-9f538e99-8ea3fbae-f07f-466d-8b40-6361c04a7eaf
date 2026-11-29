@@ -102,6 +102,7 @@
   <h1>机柜复电值班演练</h1>
   <span class="pill" id="statusPill">未配置</span>
   <span class="pill" id="clockPill">t = 0s</span>
+  <span class="pill" id="roundPill" style="display:none"></span>
   <span class="muted" style="margin-left:auto;font-size:12px">配电模拟服务 <code id="simUrl"></code></span>
 </header>
 
@@ -164,6 +165,21 @@
         <button id="stepBtn" disabled>前进 1 秒</button>
         <button id="step5Btn" disabled>前进 5 秒</button>
         <button id="runBtn" disabled>自动播放</button>
+      </div>
+
+      <div class="btnrow" style="margin-top:10px">
+        <label class="muted" style="font-size:12px;display:flex;align-items:center;gap:6px">
+          「前进 5 秒」中断演示
+          <select id="interruptMode" style="background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:5px 8px;font:inherit">
+            <option value="none">不中断（正常推进）</option>
+            <option value="before_close">退出点 A：下一次合闸请求发出前退出</option>
+            <option value="after_close">退出点 B：配电端已合闸、本地未记账时退出</option>
+          </select>
+        </label>
+      </div>
+      <div class="btnrow" id="resumeRow" style="margin-top:8px;display:none">
+        <button class="primary" id="resumeBtn">接续到原目标秒</button>
+        <span class="muted" id="resumeHint" style="font-size:12px"></span>
       </div>
 
       <div style="margin-top:14px">
@@ -349,6 +365,38 @@ function render(s) {
   }
   $("clockPill").textContent = "t = " + s.now + "s";
 
+  // round identity / view-only pill
+  const roundPill = $("roundPill");
+  if (s.configured && s.sim_round_id) {
+    roundPill.style.display = "";
+    if (s.round_status === "detached") {
+      roundPill.textContent = "旧轮只读 · " + s.sim_round_id;
+      roundPill.className = "pill bad";
+    } else if (s.round_status === "unknown") {
+      roundPill.textContent = "轮次待核对 · " + s.sim_round_id;
+      roundPill.className = "pill warn";
+    } else {
+      roundPill.textContent = "轮次 " + s.sim_round_id;
+      roundPill.className = "pill ok";
+    }
+  } else {
+    roundPill.style.display = "none";
+  }
+
+  // interrupted-tick resume control
+  const resumeRow = $("resumeRow");
+  if (s.pending_tick && !s.view_only) {
+    resumeRow.style.display = "flex";
+    const pt = s.pending_tick;
+    const left = Math.max(0, pt.target_now - s.now);
+    $("resumeHint").textContent =
+      `值班台曾在 ${pt.from_now}s→${pt.target_now}s 的推进中退出（${pt.interrupt === "after_close" ? "退出点 B：已合闸未记账" : "退出点 A：合闸前"}），还剩 ${left}s 到原目标`;
+    $("resumeBtn").disabled = busy;
+  } else {
+    resumeRow.style.display = "none";
+  }
+  $("interruptMode").disabled = !s.configured || s.closed === false || busy || s.view_only;
+
   $("loadTxt").textContent = s.configured ? `${fmt(s.load_w)} / ${fmt(s.cap_w)} W` : "—";
   $("peakTxt").textContent = s.configured ? `${fmt(s.peak_w)} W @${s.peak_at}s` : "—";
   $("remainTxt").textContent = s.configured ? `${s.remaining} s` : "—";
@@ -359,13 +407,13 @@ function render(s) {
     ? `负载 ${pct.toFixed(0)}% 上限` : "等待配置";
   $("peakHint").textContent = s.configured ? `峰值出现在 ${s.peak_at}s` : "";
 
-  $("startBtn").disabled = !s.configured || s.closed || busy;
-  const canStep = s.configured && s.closed;
+  $("startBtn").disabled = !s.configured || s.closed || busy || s.view_only;
+  const canStep = s.configured && s.closed && !s.view_only;
   $("stepBtn").disabled = !canStep || busy;
   $("step5Btn").disabled = !canStep || busy;
   $("runBtn").disabled = !canStep || busy;
   $("runBtn").textContent = runTimer ? "暂停" : "自动播放";
-  $("reqAllBtn").disabled = !s.configured || busy;
+  $("reqAllBtn").disabled = !s.configured || busy || s.view_only;
 
   // hosts table (runtime)
   const tb = $("hostState");
@@ -387,12 +435,12 @@ function render(s) {
     const dBtn = document.createElement("button");
     dBtn.textContent = "+3s";
     dBtn.title = "让该主机晚 3 秒就绪";
-    dBtn.disabled = !["pending", "starting"].includes(h.phase) || !s.closed || busy;
+    dBtn.disabled = !["pending", "starting"].includes(h.phase) || !s.closed || busy || s.view_only;
     dBtn.onclick = () => delayHost(h.name, 3);
     const rBtn = document.createElement("button");
     rBtn.textContent = "试请求";
     rBtn.style.marginLeft = "6px";
-    rBtn.disabled = h.ready_actual === null || busy;
+    rBtn.disabled = h.ready_actual === null || busy || s.view_only;
     rBtn.onclick = () => requestHost(h.name);
     ops.append(dBtn, rBtn);
     tr.append(name, phase, dur, on, ready, ops);
@@ -433,6 +481,10 @@ function render(s) {
   // persistent state banner; a one-off action banner wins for this render
   if (!s.configured) {
     banner("尚未配置：填写 2～6 台主机、机柜上限与复电时限后点「应用配置」。", "warn");
+  } else if (s.round_status === "detached") {
+    banner("配电端已重置或重启：当前为旧轮只读视图，可查看原配置、秒数与主机状态，不能再拨钟。应用配置可开启新一轮。", "bad");
+  } else if (s.round_status === "unknown") {
+    banner("配电端暂不可用，轮次未核对：操作已暂停，恢复连接后自动接续。", "warn");
   } else if (s.stopped) {
     banner(`重排无解：已停止新合闸。已就绪主机继续接单；剩余 ${s.remaining}s。`, "bad");
   }
@@ -574,7 +626,21 @@ async function refresh() {
     const res = await fetch("/api/state");
     if (res.ok) render(await res.json());
   } catch (e) {
-    // transient network blip: keep the last good state, try again on next poll
+    // transient network blip (e.g. the interruption demo restarted the web
+    // process): keep the last good state, try again on next poll
+  }
+}
+
+// After an interruption kill the process may take a moment to come back;
+// poll quickly while the state endpoint is unreachable so the restored round
+// (and the resume button) appear without a manual reload.
+async function waitForRestart() {
+  for (let i = 0; i < 60; i++) {
+    await new Promise(r => setTimeout(r, 500));
+    try {
+      const res = await fetch("/api/state");
+      if (res.ok) { render(await res.json()); return; }
+    } catch (e) { /* still down */ }
   }
 }
 
@@ -602,8 +668,31 @@ async function start() {
 
 async function tick(n) {
   await act(async () => {
-    const data = await api("/api/tick", { seconds: n });
+    const interrupt = n === 5 ? $("interruptMode").value : "none";
+    let data;
+    try {
+      data = await api("/api/tick", { seconds: n, interrupt });
+    } catch (e) {
+      // The interruption demo hard-kills the web process mid-request: the
+      // fetch fails while the restart is already in progress.  Poll until the
+      // controller comes back, then show the restored round.
+      if (interrupt !== "none") {
+        banner("值班台已按演示中断退出，等待重启并恢复轮次…", "warn", true);
+        waitForRestart();
+        return;
+      }
+      throw e;
+    }
     if (data.error) { banner(data.error, "bad", true); return; }
+    render(data);
+  });
+}
+
+async function resumeTick() {
+  await act(async () => {
+    const data = await api("/api/tick/resume", {});
+    if (data.error) { banner("接续失败：" + data.error, "bad", true); return; }
+    banner("已从中断处接续到原目标秒，已走完的秒未重复。", "ok", true);
     render(data);
   });
 }
@@ -666,6 +755,7 @@ $("configureBtn").onclick = configure;
 $("startBtn").onclick = start;
 $("stepBtn").onclick = () => tick(1);
 $("step5Btn").onclick = () => tick(5);
+$("resumeBtn").onclick = resumeTick;
 $("runBtn").onclick = toggleRun;
 $("reqAllBtn").onclick = requestAll;
 $("resetBtn").onclick = () => act(async () => {
